@@ -1,0 +1,127 @@
+
+name: Notes App CI
+env:
+  APP_NAME: Notes-App
+  NODE_ENV: test
+
+on:
+ 
+
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+ 
+
+  
+ 
+  semgrep_scan:
+    name: code analysis
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: check the repo
+        uses: actions/checkout@v7
+
+      - name: run semgrep
+        run: semgrep --config auto 
+
+  
+  ci-gate:
+    needs: [ semgrep_scan]
+    strategy:
+      matrix:
+        os:
+          - ubuntu-24.04
+
+    runs-on: ${{ matrix.os }}
+    
+    permissions:
+      contents: read
+    steps:
+      - name: run cmd
+        run: echo "ci-gate passed"
+    
+  
+
+  
+
+  build_and_push_frontend:
+    name: build and push for frontend
+    needs: [ci-gate ]
+    if: |
+     github.event_name == 'push' &&
+     github.ref == 'refs/heads/main' 
+        
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: check the repo
+        uses: actions/checkout@v6
+      - name: setup docker
+        uses: docker/setup-buildx-action@v4
+      
+      - name: build 
+        uses: docker/build-push-action@v7
+        with:
+          context: 
+            ./frontend
+          load: true
+          tags: |
+           ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          labels:
+            org.opencontainers.image.source=https://github.com/${{github.repository}}
+      - name: scan with trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          format: table
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          vuln-type: os,library
+          exit-code: '0'
+      - name: sbom
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          format: cyclonedx
+          output: frontend-sbom.json
+          scan-type: image
+          exit-code: '0'
+      - name: upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-sbom
+          path: frontend-sbom.json
+      - name: docker ghcr auth
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{github.actor}}
+          password: ${{secrets.GITHUB_TOKEN}}
+      - name: push
+        run: |
+          image="ghcr.io/${{github.repository_owner}}/notes-frontend"
+          docker tag "$image:sha-${{github.sha}}" "$image:latest"
+          docker push "$image:sha-${{github.sha}}"
+          docker push "$image:latest"
+ 
+
+
+    
+
+
+
+
+    
+
+
+
+
+      
+
