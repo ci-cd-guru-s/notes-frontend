@@ -1,7 +1,7 @@
 
 name: Notes App CI
 env:
-  APP_NAME: Notes-App
+  APP_NAME: Notes-Frontend
   NODE_ENV: test
 
 on:
@@ -12,6 +12,28 @@ on:
 permissions: {}
 
 jobs:
+  changes:
+    name: a path filter for the images
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    outputs:
+     
+      frontend: ${{ steps.filter.outputs.frontend }}
+      
+    steps:
+      - name: check the repo
+        uses: actions/checkout@v6
+      - name: change filter
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+             database:
+              - 'database/**'
+
  
 
   
