@@ -1,128 +1,86 @@
-
-name: Notes App frontend CI
-env:
-  APP_NAME: Notes-Frontend
-  NODE_ENV: test
+name: Notes App Frontend CI
 
 on:
   push:
-    branches:
-       - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  
   semgrep_scan:
-    name: code analysis
+    name: Code analysis
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
     container:
       image: semgrep/semgrep
     steps:
-      - name: check the repo
-        uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Semgrep
+        run: semgrep --config auto
 
-      - name: run semgrep
-        run: semgrep --config auto 
-
-  
   ci-gate:
-    needs: [ semgrep_scan]
-    strategy:
-      matrix:
-        os:
-          - ubuntu-24.04
-
-    runs-on: ${{ matrix.os }}
-    
+    needs: [semgrep_scan]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - name: run cmd
-        run: echo "ci-gate passed"
-    
-  
+      - name: CI gate
+        run: echo "All frontend CI checks passed"
 
-  
-
-  build_and_push_frontend:
-    name: build and push for frontend
-    needs: [ci-gate ]
-    if: |
-     github.event_name == 'push' &&
-     github.ref == 'refs/heads/main' 
-        
+  build-publish:
+    name: Build, scan, and publish frontend image
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
-      - name: check the repo
-        uses: actions/checkout@v6
-      - name: setup docker
-        uses: docker/setup-buildx-action@v4
-      
-      - name: build 
-        uses: docker/build-push-action@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
         with:
-          context: 
-            ./frontend
-          load: true
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push frontend image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
           tags: |
-           ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
-          labels:
-            org.opencontainers.image.source=https://github.com/${{github.repository}}
-      - name: scan with trivy
+            ghcr.io/${{ github.repository_owner }}/notes-frontend:sha-${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/notes-frontend:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Scan published image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          image-ref: ghcr.io/${{ github.repository_owner }}/notes-frontend@${{ steps.build.outputs.digest }}
           format: table
-          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           exit-code: '0'
-      - name: sbom
+      - name: Generate image SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          image-ref: ghcr.io/${{ github.repository_owner }}/notes-frontend@${{ steps.build.outputs.digest }}
           format: cyclonedx
           output: frontend-sbom.json
           scan-type: image
           exit-code: '0'
-      - name: upload artifacts
+      - name: Upload SBOM artifact
         uses: actions/upload-artifact@v4
         with:
           name: frontend-sbom
           path: frontend-sbom.json
-      - name: docker ghcr auth
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{github.actor}}
-          password: ${{secrets.GITHUB_TOKEN}}
-      - name: push
-        run: |
-          image="ghcr.io/${{github.repository_owner}}/notes-frontend"
-          docker tag "$image:sha-${{github.sha}}" "$image:latest"
-          docker push "$image:sha-${{github.sha}}"
-          docker push "$image:latest"
- 
-
-
-    
-
-
-
-
-    
-
-
-
-
-      
-
