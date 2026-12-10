@@ -1,4 +1,3 @@
-
 name: Notes App frontend CI
 env:
   APP_NAME: Notes-Frontend
@@ -7,7 +6,7 @@ env:
 on:
   push:
     branches:
-       - main
+      - main
   pull_request:
     branches:
       - main
@@ -16,7 +15,6 @@ on:
 permissions: {}
 
 jobs:
-  
   semgrep_scan:
     name: code analysis
     permissions:
@@ -27,102 +25,154 @@ jobs:
     steps:
       - name: check the repo
         uses: actions/checkout@v7
-
       - name: run semgrep
-        run: semgrep --config auto 
+        run: semgrep --config auto
 
-  
   ci-gate:
-    needs: [ semgrep_scan]
+    needs: [semgrep_scan]
     strategy:
       matrix:
         os:
           - ubuntu-24.04
-
     runs-on: ${{ matrix.os }}
-    
     permissions:
       contents: read
     steps:
       - name: run cmd
         run: echo "ci-gate passed"
-    
-  
-
-  
 
   build_and_push_frontend:
-    name: build and push for frontend
-    needs: [ci-gate ]
-    if: |
-     github.event_name == 'push' &&
-     github.ref == 'refs/heads/main' 
-        
+    name: build, scan, and push frontend
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
+    outputs:
+      image_digest: ${{ steps.digest.outputs.image_digest }}
     steps:
       - name: check the repo
         uses: actions/checkout@v6
+
       - name: setup docker
         uses: docker/setup-buildx-action@v4
-      
-      - name: build 
+
+      - name: build frontend image
         uses: docker/build-push-action@v7
         with:
-          context: 
-            ./frontend
+          context: ./frontend
           load: true
           tags: |
-           ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
-          labels:
-            org.opencontainers.image.source=https://github.com/${{github.repository}}
+            ghcr.io/${{ github.repository_owner }}/notes-frontend:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
       - name: scan with trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          image-ref: ghcr.io/${{ github.repository_owner }}/notes-frontend:sha-${{ github.sha }}
           format: table
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           vuln-type: os,library
           exit-code: '0'
-      - name: sbom
+
+      - name: generate SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ghcr.io/${{github.repository_owner}}/notes-frontend:sha-${{github.sha}}
+          image-ref: ghcr.io/${{ github.repository_owner }}/notes-frontend:sha-${{ github.sha }}
           format: cyclonedx
           output: frontend-sbom.json
           scan-type: image
           exit-code: '0'
-      - name: upload artifacts
+
+      - name: upload SBOM artifact
         uses: actions/upload-artifact@v4
         with:
           name: frontend-sbom
           path: frontend-sbom.json
+
       - name: docker ghcr auth
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
-          username: ${{github.actor}}
-          password: ${{secrets.GITHUB_TOKEN}}
-      - name: push
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: push frontend image
         run: |
-          image="ghcr.io/${{github.repository_owner}}/notes-frontend"
-          docker tag "$image:sha-${{github.sha}}" "$image:latest"
-          docker push "$image:sha-${{github.sha}}"
+          image="ghcr.io/${{ github.repository_owner }}/notes-frontend"
+          docker tag "$image:sha-${{ github.sha }}" "$image:latest"
+          docker push "$image:sha-${{ github.sha }}"
           docker push "$image:latest"
- 
 
+      - name: capture published image digest
+        id: digest
+        run: |
+          image="ghcr.io/${{ github.repository_owner }}/notes-frontend:sha-${{ github.sha }}"
+          digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')"
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published image digest: $digest"
 
-    
+  update-gitops:
+    name: propose frontend image update in GitOps
+    needs: [build_and_push_frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: check out GitOps repository
+        uses: actions/checkout@v4
+        with:
+          repository: ci-cd-guru-s/notes-gitops
+          ref: main
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
 
+      - name: update frontend image to published digest
+        working-directory: gitops
+        env:
+          IMAGE_DIGEST: ${{ needs.build_and_push_frontend.outputs.image_digest }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
 
+          manifest = Path("kubernetes/notes-app/base/frontend.yaml")
+          content = manifest.read_text()
+          digest = os.environ["IMAGE_DIGEST"]
 
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              raise SystemExit(f"Unexpected image digest: {digest}")
 
-    
+          image = f"ghcr.io/ci-cd-guru-s/notes-frontend@{digest}"
+          pattern = re.compile(r"(?m)^(\\s*image:\\s*).+$")
+          updated, count = pattern.subn(lambda match: match.group(1) + image, content, count=1)
 
+          if count != 1:
+              raise SystemExit("Expected exactly one image field in frontend.yaml")
 
+          manifest.write_text(updated)
+          print(f"Updated frontend image to {image}")
+          PY
 
+      - name: create GitOps pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+          branch: automation/frontend-image-update
+          delete-branch: true
+          add-paths: kubernetes/notes-app/base/frontend.yaml
+          commit-message: "chore(gitops): update frontend image digest"
+          title: "chore(gitops): update frontend image digest"
+          body: |
+            Automated image update from the frontend CI pipeline.
 
-      
+            - Source repository: ${{ github.repository }}
+            - Source commit: ${{ github.sha }}
+            - Published image: ghcr.io/ci-cd-guru-s/notes-frontend@${{ needs.build_and_push_frontend.outputs.image_digest }}
 
+            This PR changes only the frontend image reference. It does not deploy the application.
