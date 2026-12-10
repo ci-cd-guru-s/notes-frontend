@@ -148,7 +148,7 @@ jobs:
               raise SystemExit(f"Unexpected image digest: {digest}")
 
           image = f"ghcr.io/ci-cd-guru-s/notes-frontend@{digest}"
-          pattern = re.compile(r"(?m)^(\\s*image:\\s*).+$")
+          pattern = re.compile(r"(?m)^(\s*image:\s*).+$")
           updated, count = pattern.subn(lambda match: match.group(1) + image, content, count=1)
 
           if count != 1:
