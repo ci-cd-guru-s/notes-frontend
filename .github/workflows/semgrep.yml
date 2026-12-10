@@ -1,0 +1,36 @@
+name: Semgrep Security Scan
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  security-events: write   # Required to upload SARIF results
+  contents: read
+  actions: read
+
+jobs:
+  semgrep:
+    name: Semgrep Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        # Pinned to v4.2.2 SHA to prevent supply-chain attacks
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      
+      - name: Run Semgrep
+        run: |
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -w /src \
+            semgrep/semgrep \
+            semgrep scan --config auto --sarif --output semgrep.sarif
+      
+      - name: Upload SARIF to GitHub Code Scanning
+        # Pinned to v3.28.1 SHA to prevent supply-chain attacks
+        uses: github/codeql-action/upload-sarif@b56ba49b26e50535fa1e1c66e03d53c87b7589f3
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
